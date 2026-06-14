@@ -189,43 +189,50 @@ struct Args {
 
       if (det_order_bfs) {
         auto graph = build_detector_graph(config.dem);
-        std::uniform_int_distribution<size_t> dist_det(0, graph.size() - 1);
-        for (size_t det_order = 0; det_order < num_det_orders; ++det_order) {
-          std::vector<size_t> perm;
-          perm.reserve(graph.size());
-          std::vector<char> visited(graph.size(), false);
-          std::queue<size_t> q;
-          size_t start = dist_det(rng);
-          while (perm.size() < graph.size()) {
-            if (!visited[start]) {
-              visited[start] = true;
-              q.push(start);
-              perm.push_back(start);
-            }
-            while (!q.empty()) {
-              size_t cur = q.front();
-              q.pop();
-              auto neigh = graph[cur];
-              std::shuffle(neigh.begin(), neigh.end(), rng);
-              for (size_t n : neigh) {
-                if (!visited[n]) {
-                  visited[n] = true;
-                  q.push(n);
-                  perm.push_back(n);
+        if (graph.empty()) {
+          // Avoid constructing an invalid [0, SIZE_MAX] distribution. A DEM
+          // can legitimately have no detectors (for example, after removing
+          // zero-probability errors), in which case every detector ordering is
+          // simply empty.
+        } else {
+          std::uniform_int_distribution<size_t> dist_det(0, graph.size() - 1);
+          for (size_t det_order = 0; det_order < num_det_orders; ++det_order) {
+            std::vector<size_t> perm;
+            perm.reserve(graph.size());
+            std::vector<char> visited(graph.size(), false);
+            std::queue<size_t> q;
+            size_t start = dist_det(rng);
+            while (perm.size() < graph.size()) {
+              if (!visited[start]) {
+                visited[start] = true;
+                q.push(start);
+                perm.push_back(start);
+              }
+              while (!q.empty()) {
+                size_t cur = q.front();
+                q.pop();
+                auto neigh = graph[cur];
+                std::shuffle(neigh.begin(), neigh.end(), rng);
+                for (size_t n : neigh) {
+                  if (!visited[n]) {
+                    visited[n] = true;
+                    q.push(n);
+                    perm.push_back(n);
+                  }
                 }
               }
+              if (perm.size() < graph.size()) {
+                do {
+                  start = dist_det(rng);
+                } while (visited[start]);
+              }
             }
-            if (perm.size() < graph.size()) {
-              do {
-                start = dist_det(rng);
-              } while (visited[start]);
+            std::vector<size_t> inv_perm(graph.size());
+            for (size_t i = 0; i < perm.size(); ++i) {
+              inv_perm[perm[i]] = i;
             }
+            config.det_orders[det_order] = inv_perm;
           }
-          std::vector<size_t> inv_perm(graph.size());
-          for (size_t i = 0; i < perm.size(); ++i) {
-            inv_perm[perm[i]] = i;
-          }
-          config.det_orders[det_order] = inv_perm;
         }
       } else {
         std::vector<double> inner_products(config.dem.count_detectors());
@@ -553,7 +560,7 @@ int main(int argc, char* argv[]) {
   std::vector<stim::SparseShot> shots;
   std::unique_ptr<stim::MeasureRecordWriter> writer;
   args.extract(config, shots, writer);
-  std::atomic<size_t> next_unclaimed_shot;
+  std::atomic<size_t> next_unclaimed_shot{0};
   std::vector<std::atomic<bool>> finished(shots.size());
   std::vector<common::ObservablesMask> obs_predicted(shots.size());
   std::vector<double> cost_predicted(shots.size());
@@ -563,7 +570,7 @@ int main(int argc, char* argv[]) {
   std::vector<std::atomic<size_t>> error_use_totals(config.dem.count_errors());
   bool has_obs = args.has_observables();
   std::atomic<bool> worker_threads_please_terminate = false;
-  std::atomic<size_t> num_worker_threads_active;
+  std::atomic<size_t> num_worker_threads_active{0};
   for (size_t t = 0; t < args.num_threads; ++t) {
     // After this value returns to 0, we know that no further shots will
     // transition to finished.
